@@ -28,25 +28,94 @@ class GeneKeysService {
 
   /**
    * Get timezone for a given city
+   * Uses API first, falls back to local mapping for known cities
    * @param {string} city - City name
    * @returns {Promise<string>} - Timezone string
    */
   async getTimezoneForCity(city) {
+    // 本地城市→时区映射表（覆盖常见中国城市及GeneKeys API可能遗漏的城市）
+    const CITY_TZ_MAP = {
+      // 中国主要城市
+      'beijing': 'Asia/Beijing', 'shanghai': 'Asia/Beijing',
+      'guangzhou': 'Asia/Beijing', 'shenzhen': 'Asia/Beijing',
+      'chengdu': 'Asia/Beijing', 'chongqing': 'Asia/Beijing',
+      'hangzhou': 'Asia/Beijing', 'nanjing': 'Asia/Beijing',
+      'wuhan': 'Asia/Beijing', 'xian': 'Asia/Beijing',
+      'tianjin': 'Asia/Beijing', 'suzhou': 'Asia/Beijing',
+      'changsha': 'Asia/Beijing', 'zhengzhou': 'Asia/Beijing',
+      'jinan': 'Asia/Beijing', 'qingdao': 'Asia/Beijing',
+      'dalian': 'Asia/Beijing', 'xiamen': 'Asia/Beijing',
+      'fuzhou': 'Asia/Beijing', 'kunming': 'Asia/Beijing',
+      'guiyang': 'Asia/Beijing', 'nanning': 'Asia/Beijing',
+      'haikou': 'Asia/Beijing', 'sanya': 'Asia/Beijing',
+      'harbin': 'Asia/Beijing', 'changchun': 'Asia/Beijing',
+      'shenyang': 'Asia/Beijing', 'lanzhou': 'Asia/Beijing',
+      'xining': 'Asia/Beijing', 'yinchuan': 'Asia/Beijing',
+      'huhehaote': 'Asia/Beijing', 'lasa': 'Asia/Beijing',
+      'urumqi': 'Asia/Urumqi', 'wulumuqi': 'Asia/Urumqi',
+      'taipei': 'Asia/Taipei', 'hong kong': 'Asia/Hong_Kong',
+      'hongkong': 'Asia/Hong_Kong', 'macau': 'Asia/Macau', 'macao': 'Asia/Macau',
+      // 用户测试过的城市
+      'jingzhou': 'Asia/Beijing', 'yichang': 'Asia/Beijing',
+      'xiangyang': 'Asia/Beijing', 'huanggang': 'Asia/Beijing',
+      'shiyan': 'Asia/Beijing', 'jingmen': 'Asia/Beijing',
+      'ezhou': 'Asia/Beijing', 'xiaogan': 'Asia/Beijing',
+      'huangshi': 'Asia/Beijing', 'xianning': 'Asia/Beijing',
+      'suizhou': 'Asia/Beijing', 'enshi': 'Asia/Beijing',
+      // 国际主要城市
+      'new york': 'America/New_York', 'los angeles': 'America/Los_Angeles',
+      'chicago': 'America/Chicago', 'london': 'Europe/London',
+      'paris': 'Europe/Paris', 'berlin': 'Europe/Berlin',
+      'tokyo': 'Asia/Tokyo', 'seoul': 'Asia/Seoul',
+      'singapore': 'Asia/Singapore', 'sydney': 'Australia/Sydney',
+      'melbourne': 'Australia/Melbourne', 'moscow': 'Europe/Moscow',
+      'dubai': 'Asia/Dubai', 'mumbai': 'Asia/Kolkata',
+      'toronto': 'America/Toronto', 'vancouver': 'America/Vancouver',
+    };
+
+    const cityLower = city.toLowerCase().trim();
+
+    // 1. 优先尝试 GeneKeys 官方时区 API
     try {
       const response = await this.client.get(this.timezonesApiUrl, {
         params: { city }
       });
-      
-      if (response.data && response.data.timezone) {
+
+      if (response.data && response.data.timezone && response.data.timezone !== 'UTC') {
+        console.log(`Timezone from API for "${city}": ${response.data.timezone}`);
         return response.data.timezone;
       }
-      
-      // Fallback to UTC if no timezone found
-      return 'UTC';
+      // API returned UTC or no timezone → check local map
+      console.log(`API returned ${response.data?.timezone || 'no timezone'} for "${city}", checking local map...`);
     } catch (error) {
-      console.warn(`Failed to get timezone for city ${city}:`, error.message);
-      return 'UTC';
+      console.warn(`Failed to get timezone from API for "${city}": ${error.message}, checking local map...`);
     }
+
+    // 2. 检查本地映射表
+    if (CITY_TZ_MAP[cityLower]) {
+      console.log(`Timezone from local map for "${city}": ${CITY_TZ_MAP[cityLower]}`);
+      return CITY_TZ_MAP[cityLower];
+    }
+
+    // 3. 模糊匹配：检查城市名是否包含已知键
+    for (const [key, tz] of Object.entries(CITY_TZ_MAP)) {
+      if (cityLower.includes(key) || key.includes(cityLower)) {
+        console.log(`Timezone from fuzzy match for "${city}": ${tz} (matched key: ${key})`);
+        return tz;
+      }
+    }
+
+    // 4. 中国城市启发式判断：如果输入看起来像中文拼音城市，默认 Asia/Beijing
+    // 常见中国拼音模式：不含空格、长度2-10字符、以元音或常见辅音结尾
+    const chineseCityPattern = /^[a-z]{2,10}$/;
+    if (chineseCityPattern.test(cityLower) && !/^(new|los|san|rio|abu|hong|kuala|buenos)/.test(cityLower)) {
+      console.log(`Assuming Asia/Beijing for likely Chinese city: "${city}"`);
+      return 'Asia/Beijing';
+    }
+
+    // 5. 最终fallback
+    console.warn(`Could not determine timezone for "${city}", falling back to UTC`);
+    return 'UTC';
   }
 
   /**
@@ -140,14 +209,19 @@ class GeneKeysService {
   transformProfileData(apiResponse, birthData) {
     try {
       // Extract the main profile sections
-      const personality = apiResponse.personality || [];
-      const design = apiResponse.design || [];
+      const geneKeys = apiResponse.geneKeys || {};
+      const personality = geneKeys.personality || [];
+      const design = geneKeys.design || [];
       
-      // Create the four main profile sections
-      const lifeWork = this.extractGeneKeyData(personality[0], 'Life\'s Work');
-      const evolution = this.extractGeneKeyData(personality[1], 'Evolution');
-      const radiance = this.extractGeneKeyData(design[0], 'Radiance');
-      const purpose = this.extractGeneKeyData(design[1], 'Purpose');
+      // Create the four main profile sections (Gene Keys official mapping)
+      // Radiance (唤醒): Personality Sun
+      // Life's Work (生命工作): Design Venus  
+      // Evolution (进化/珍珠): Design Mars
+      // Purpose (使命): Design Uranus
+      const radiance = this.extractGeneKeyData(personality[0], 'Radiance');
+      const lifeWork = this.extractGeneKeyData(design[3], 'Life\'s Work');
+      const evolution = this.extractGeneKeyData(design[4], 'Evolution');
+      const purpose = this.extractGeneKeyData(design[7], 'Purpose');
 
       return {
         name: birthData.name,
@@ -195,7 +269,7 @@ class GeneKeysService {
    * @returns {Object} - Formatted gene key data
    */
   extractGeneKeyData(geneKeyData, sectionName) {
-    if (!geneKeyData) {
+    if (!geneKeyData || !geneKeyData.information) {
       return {
         gene_key: 'Unknown',
         name: sectionName,
@@ -206,15 +280,17 @@ class GeneKeysService {
       };
     }
 
+    var info = geneKeyData.information;
+    var gk = info.gk || {};
+    var planetName = (geneKeyData.planet && geneKeyData.planet.name) || 'Unknown';
+
     return {
-      gene_key: geneKeyData.gene_key || 'Unknown',
-      name: geneKeyData.name || sectionName,
-      gift: geneKeyData.gift || 'Unknown',
-      shadow: geneKeyData.shadow || 'Unknown',
-      siddhi: geneKeyData.siddhi || 'Unknown',
-      planet: geneKeyData.planet || 'Unknown',
-      description: geneKeyData.description || '',
-      frequency: geneKeyData.frequency || ''
+      gene_key: String(geneKeyData.geneKey || 'Unknown'),
+      name: info.name || sectionName,
+      gift: gk.gift || 'Unknown',
+      shadow: gk.shadow || 'Unknown',
+      siddhi: gk.siddhi || 'Unknown',
+      planet: planetName
     };
   }
 
